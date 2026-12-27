@@ -1489,7 +1489,7 @@ def main(argv: list[str] | None = None) -> int:
     commands = set(sub.choices)
     rest, first = first_message(sys.argv[1:] if argv is None else list(argv), commands)
     args = parse(parser, rest)
-    if args.command == "sessions" and args.sessions_json and args.action != "list":
+    if args.command == "sessions" and args.action != "list" and (args.json or args.sessions_json):
         print("Use --json only with `freehand sessions list`.", file=sys.stderr)
         return 2
     args.first = first

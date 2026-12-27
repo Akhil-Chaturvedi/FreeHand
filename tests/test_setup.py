@@ -270,11 +270,13 @@ def test_sessions_json_lists_full_titles_and_working_directories(tmp_path, monke
 
 
 @pytest.mark.parametrize("action", ["rm", "export"])
-def test_sessions_json_rejects_non_list_actions(tmp_path, capsys, action):
+@pytest.mark.parametrize("json_first", [True, False])
+def test_sessions_json_rejects_non_list_actions(tmp_path, capsys, action, json_first):
     d = session.create(tmp_path, interactive=True)
     output = tmp_path / "export.md"
     options = ["-y"] if action == "rm" else ["-o", str(output)]
-    assert cli.main(["sessions", action, d.name, *options, "--json"]) == 2
+    args = ["sessions", action, d.name, *options]
+    assert cli.main(["--json", *args] if json_first else [*args, "--json"]) == 2
     captured = capsys.readouterr()
     assert not captured.out and "--json" in captured.err
     assert d.is_dir() and not output.exists()
