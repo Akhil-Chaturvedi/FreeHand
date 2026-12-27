@@ -3390,14 +3390,14 @@ function unmarkSeen(id, at) {
 const MANUAL_UNREAD = -1;
 const readingSession = (id) => id === view.session && !document.hidden && seen[id] !== MANUAL_UNREAD;
 // A slow overview can arrive on either side of a turn boundary. Only the open session has a live stream.
-const rowState = (s) => s.id === view.session && view.state?.id === s.id ? view.state : s;
-const rowBusy = (s) => atWork(rowState(s));
+const liveRow = (s) => s.id === view.session && view.state?.id === s.id;
+const rowBusy = (s) => liveRow(s) ? atWork(view.state) : s.busy;
 
 function sessionTime(s) {
-  const state = rowState(s);
-  if (!atWork(state)) return when(s.updated);
+  if (!rowBusy(s)) return when(s.updated);
   // Tool updates are not new turns. Either the stream or the saved request can have the newer start.
-  return when(Math.max(state.since || 0, s.asked || 0) || s.updated);
+  const since = liveRow(s) ? view.state.since : null;
+  return when(Math.max(since || 0, s.asked || 0) || s.updated);
 }
 
 const unreadRow = (s) => !rowBusy(s) && s.id in seen && !readingSession(s.id)
