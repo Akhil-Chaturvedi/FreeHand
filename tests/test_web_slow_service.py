@@ -178,15 +178,16 @@ def test_a_message_does_not_go_to_the_project_before_when_the_chosen_one_does_no
 def test_current_conversation_tracks_the_stream_even_when_the_overview_is_stale(page):
     page.eval("""
         view.session = 'live';
-        const live = {id: 'live', title: 'Draft release notes', updated: 100, busy: false};
+        const live = {id: 'live', title: 'Draft release notes', asked: 90, updated: 100, busy: false};
         view.overview.no_project.sessions = [{id: 'old', title: 'Older', updated: 100}, live];
         view.overview.pinned = [{...live, pinned: true}];
         view.overview.projects = [{path: '/demo', name: 'Demo', sessions: [
             {id: 'other', title: 'Build', updated: 100, busy: true}
         ]}];
         setState({id: 'live', project: null, busy: false}); drawSessions();
-        setState({...view.state, busy: true});
+        setState({...view.state, busy: true, since: Date.now() / 1000 - 135});
     """)
+    assert page.eval("document.querySelector('#conversation-list .current .meta').textContent") == "2m"
     status = """[Boolean(document.querySelector('#conversation-list .row:first-child.current .dot.working')),
                  Boolean(document.querySelector('#pinned-list .current .dot.working')),
                  document.querySelector('#inbox .running').textContent]"""
@@ -199,6 +200,33 @@ def test_current_conversation_tracks_the_stream_even_when_the_overview_is_stale(
     page.eval("setState({...view.state, elsewhere: true}); view.sectionsFolded.add('conversations'); drawSessions()")
     assert page.eval("!!document.querySelector('#conversations .side-head .dot.working')")
     assert page.eval("document.querySelector('#inbox .running').textContent") == '2'
+
+
+def test_sidebar_times_running_turns_from_the_request_not_tool_updates(page):
+    before, after, idle, boundaries = page.eval("""
+        (() => {
+          const now = Date.now() / 1000;
+          const running = {id: 'running', busy: true, asked: now - 530, updated: now - 4};
+          const finished = {id: 'finished', asked: now - 8000, updated: now - 6800};
+          view.overview.no_project.sessions = [running, finished];
+          seen.finished = now - 8000;
+          const labels = () => {
+            drawSessions();
+            return [...document.querySelectorAll('#conversation-list .row')].map(row =>
+              [row.classList.contains('unread'), row.querySelector('.meta').textContent]);
+          };
+          const before = labels();
+          running.updated = now;
+          markSeen(finished.id, finished.updated);
+          const after = labels();
+          running.busy = false;
+          return [before, after, labels(), [59, 60, 119, 3600, 172799].map(s => when(now - s))];
+        })()
+    """)
+    assert before == [[False, "8m"], [True, "1h"]]
+    assert after == [[False, "8m"], [False, "1h"]]
+    assert idle == [[True, "now"], [False, "1h"]]
+    assert boundaries == ["now", "1m", "1m", "1h", "1d"]
 
 
 def test_sidebar_batches_seen_updates_instead_of_saving_the_whole_list_per_row(page):
