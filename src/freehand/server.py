@@ -34,7 +34,7 @@ import time
 import urllib.parse
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, Callable
 
 from freehand import (__version__, attachments, connections, export, mcp, modelicons, session, session_search,
@@ -105,7 +105,23 @@ def file_location(path: Path) -> dict[str, str]:
             "reveal_label": "Show in Finder" if sys.platform == "darwin" else "Show in folder"}
 
 
-def linked_file(c: Controller, raw: str, *, reveal: bool = False) -> Path:
+class OutsideSessionFile(ApiError):
+    def __init__(self, location: Path | None) -> None:
+        super().__init__(404, "This file is outside the session's working directory, its Git worktrees, "
+                         "and the session or temporary directories.")
+        self.location = location
+
+
+def require_regular_file(path: Path) -> None:
+    try:
+        if path.is_file():
+            return
+    except OSError:
+        pass
+    raise ApiError(404, "This file no longer exists, or is not a regular file.")
+
+
+def linked_file(c: Controller, raw: str) -> Path:
     """Use the session's actual cwd (also for No project), never the server's launch directory.
 
     Resolve symlinks before checking the same roots and registered Git worktrees used for reply images.
@@ -132,19 +148,16 @@ def linked_file(c: Controller, raw: str, *, reveal: bool = False) -> Path:
     workdir = Path(c.agent.cfg.get("workdir") or c.cwd).expanduser().resolve()
     roots = {workdir, c.dir.resolve(), Path(tempfile.gettempdir()).resolve(), Path("/tmp").resolve()}
     try:
-        requested = Path(raw).expanduser()
+        # Only expand the current user's home, never a username supplied by a link.
+        requested = PurePath(raw)
+        if raw.startswith("~") and requested.parts[:1] == ("~",):
+            requested = Path("~").expanduser() / requested.relative_to("~")
         path = (workdir / requested).resolve()
-        if (not any(path == r or r in path.parents for r in roots)
+        if (not any(path.is_relative_to(root) for root in roots)
                 and not workbench.in_related_worktree(workdir, path)):
-            # Only reveal an explicitly named local file, never the destination of a symlink or a relative escape.
-            # The menu can echo the supplied path without telling the page whether the file exists.
-            direct = requested == path and (Path(raw).is_absolute() or raw.startswith(("~/", "~\\")))
-            if not reveal or not direct:
-                raise ApiError(404, "This file is outside the session's working directory, its Git worktrees, "
-                               "and the session or temporary directories.",
-                               location=file_location(requested) if direct else None)
-        if not path.is_file():
-            raise ApiError(404, "This file no longer exists, or is not a regular file.")
+            # A location must be explicit: no relative escapes, parent references or symlink targets.
+            raise OutsideSessionFile(path if requested.is_absolute() and requested == path else None)
+        require_regular_file(path)
         return path
     except (OSError, ValueError, RuntimeError):
         raise ApiError(404, "This file could not be found or read.") from None
@@ -207,9 +220,27 @@ def file_preview(path: Path) -> dict[str, Any]:
     return {**info, "kind": "html" if info["can_browse"] else "text", "size": len(data), "text": text}
 
 
+def reveal_linked_file(c: Controller, raw: str) -> None:
+    try:
+        path = linked_file(c, raw)
+    except OutsideSessionFile as exc:
+        if exc.location is None:
+            raise
+        path = exc.location
+        require_regular_file(path)
+    if sys.platform == "darwin":
+        args = ["/usr/bin/open", "-R", str(path)]
+    elif sys.platform == "win32":
+        # One argument, as Explorer reads it: after "/select, " with a space it opens the Documents folder instead.
+        args = f'explorer.exe /select,"{path}"'
+    else:
+        args = ["xdg-open", str(path.parent)]
+    run_file_command(args, "reveal")
+
+
 def linked_file_action(path: Path, action: str, *, browser_url: str = "", editor: str = "code") -> None:
     info = linked_file_info(path)
-    if action not in ("open", "reveal", "preview", "browser", "editor"):
+    if action not in ("open", "preview", "browser", "editor"):
         raise ApiError(400, "Unknown file action.")
     if action == "open" and not info["can_open"]:
         raise ApiError(415, "This type of file is not opened automatically. Use Show in folder or Download instead.")
@@ -230,15 +261,18 @@ def linked_file_action(path: Path, action: str, *, browser_url: str = "", editor
             except workbench.WorkbenchError as exc:
                 raise ApiError(exc.status, str(exc)) from None
     elif sys.platform == "darwin":
-        args = ["/usr/bin/open", *({"reveal": ["-R"], "preview": ["-a", "Preview"]}.get(action, [])), target]
+        args = ["/usr/bin/open", *(["-a", "Preview"] if action == "preview" else []), target]
     elif sys.platform == "win32":
-        # One argument, as Explorer reads it: after "/select, " with a space it opens the Documents folder instead.
-        args = f'explorer.exe /select,"{path}"'
+        args = target
     else:
-        args = ["xdg-open", str(path.parent) if action == "reveal" else target]
+        args = ["xdg-open", target]
+    run_file_command(args, action)
+
+
+def run_file_command(args: list[str] | str, action: str) -> None:
     try:
         if sys.platform == "win32" and action in ("open", "browser"):
-            os.startfile(target)
+            os.startfile(args)
             return
         # Paths are absolute, separate argv entries: spaces, quotes and shell syntax are just filename characters.
         result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -1085,7 +1119,12 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, data, kind, {"Cache-Control": "no-store"})
         elif (len(parts) == 4 and parts[:2] == ["api", "sessions"]
               and parts[3] in ("file-info", "file-preview", "download")):
-            path = linked_file(hub.controller(parts[2]), query.get("path", ""))
+            try:
+                path = linked_file(hub.controller(parts[2]), query.get("path", ""))
+            except OutsideSessionFile as exc:
+                if parts[3] == "file-info" and exc.location is not None:
+                    exc.payload["location"] = file_location(exc.location)
+                raise
             if parts[3] == "file-info":
                 self.json(linked_file_info(path))
             elif parts[3] == "file-preview":
@@ -1344,7 +1383,10 @@ class Handler(BaseHTTPRequestHandler):
             c, action = hub.controller(parts[2]), parts[3]
             if action == "file-action":
                 action = str(data.get("action", ""))
-                path = linked_file(c, data.get("path", ""), reveal=action == "reveal")
+                if action == "reveal":
+                    reveal_linked_file(c, data.get("path", ""))
+                    return {"ok": True}
+                path = linked_file(c, data.get("path", ""))
                 url = hub.html_previews.url(path) if action == "browser" and path.suffix.lower() in HTML_FILES else ""
                 linked_file_action(path, action, browser_url=url, editor=str(data.get("editor", "code")))
                 return {"ok": True}

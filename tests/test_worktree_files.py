@@ -5,6 +5,7 @@ import os
 import base64
 import json
 from pathlib import Path
+from unittest.mock import Mock
 from urllib.parse import quote
 
 import pytest
@@ -118,13 +119,16 @@ def test_external_file_can_only_be_revealed_by_its_explicit_path(project, tmp_pa
     file.write_text("External document", encoding="utf-8")
     at = f"/api/sessions/{sid}/file-action"
     for route in ("file-info", "file-preview", "download", "file", "pdf"):
-        assert client.request(endpoint(sid, route, file))[0] == 404
+        status, error = client.request(endpoint(sid, route, file))
+        assert status == 404
+        assert ("location" in error) == (route == "file-info")
     for name in (file.name, "missing.md"):
         status, data = client.request(endpoint(sid, "file-info", "~/Downloads/" + name))
         assert status == 404
         assert data["location"] == {"name": name, "path": str(file.parent / name), "reveal_label": "Show in Finder"}
     for action in ("open", "preview", "browser", "editor"):
-        assert client.request(at, {"path": str(file), "action": action})[0] == 404
+        status, error = client.request(at, {"path": str(file), "action": action})
+        assert status == 404 and "location" not in error
     alias = client.hub.cwd / "alias.md"
     alias.symlink_to(file)
     for path in (alias, "../Downloads/" + file.name, file.parent / "missing.zip", file.parent, "file://remote/a.zip"):
@@ -134,6 +138,24 @@ def test_external_file_can_only_be_revealed_by_its_explicit_path(project, tmp_pa
     assert not launches
     assert client.request(at, body) == (200, {"ok": True})
     assert [args for args, _ in launches] == [["/usr/bin/open", "-R", str(file)]]
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32", "linux"])
+def test_external_reveal_only_uses_the_file_manager(project, tmp_path, launches, monkeypatch, platform):
+    client, sid = project
+    archive = tmp_path.resolve() / "External file.zip"
+    archive.touch()
+    commands = {"darwin": ["/usr/bin/open", "-R", str(archive)],
+                "win32": f'explorer.exe /select,"{archive}"', "linux": ["xdg-open", str(archive.parent)]}
+    info = Mock(wraps=server.linked_file_info)
+    run = Mock()
+    monkeypatch.setattr(server.sys, "platform", platform)
+    monkeypatch.setattr(server, "linked_file_info", info)
+    monkeypatch.setattr(server, "run_file_command", run)
+    at = f"/api/sessions/{sid}/file-action"
+    assert client.request(at, {"path": str(archive), "action": "reveal"})[0] == 200
+    info.assert_not_called()
+    run.assert_called_once_with(commands[platform], "reveal")
 
 
 def test_external_zip_menu_offers_only_reveal_and_copy(project, tmp_path, launches, chrome_page):
