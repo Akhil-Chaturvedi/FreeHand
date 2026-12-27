@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import base64
 import json
+import subprocess
 from pathlib import Path
 from unittest.mock import Mock
 from urllib.parse import quote
@@ -131,7 +132,11 @@ def test_external_file_can_only_be_revealed_by_its_explicit_path(project, tmp_pa
         assert status == 404 and "location" not in error
     alias = client.hub.cwd / "alias.md"
     alias.symlink_to(file)
-    for path in (alias, "../Downloads/" + file.name, file.parent / "missing.zip", file.parent, "file://remote/a.zip"):
+    indirect = (alias, "../Downloads/" + file.name, client.hub.cwd / ".." / "Downloads" / file.name)
+    for path in indirect:
+        status, error = client.request(endpoint(sid, "file-info", path))
+        assert status == 404 and "location" not in error
+    for path in (*indirect, file.parent / "missing.zip", file.parent, "file://remote/a.zip"):
         assert client.request(at, {"path": str(path), "action": "reveal"})[0] in (400, 404)
     body = {"path": file.as_uri(), "action": "reveal"}
     assert client.request(at, body, token=False)[0] == 403
@@ -148,14 +153,28 @@ def test_external_reveal_only_uses_the_file_manager(project, tmp_path, launches,
     commands = {"darwin": ["/usr/bin/open", "-R", str(archive)],
                 "win32": f'explorer.exe /select,"{archive}"', "linux": ["xdg-open", str(archive.parent)]}
     info = Mock(wraps=server.linked_file_info)
-    run = Mock()
+    opener = Mock(wraps=server.linked_file_action)
+    run = Mock(wraps=server.run_file_command)
+    original_run = subprocess.run
+
+    def record(args, **kwargs):
+        if isinstance(args, str):
+            launches.append((args, kwargs))
+            return subprocess.CompletedProcess(args, 0)
+        return original_run(args, **kwargs)
+
+    monkeypatch.setattr(server.subprocess, "run", record)
     monkeypatch.setattr(server.sys, "platform", platform)
     monkeypatch.setattr(server, "linked_file_info", info)
+    monkeypatch.setattr(server, "linked_file_action", opener)
     monkeypatch.setattr(server, "run_file_command", run)
     at = f"/api/sessions/{sid}/file-action"
     assert client.request(at, {"path": str(archive), "action": "reveal"})[0] == 200
     info.assert_not_called()
-    run.assert_called_once_with(commands[platform], "reveal")
+    opener.assert_not_called()
+    run.assert_called_once_with(archive, "reveal")
+    assert [args for args, _ in launches] == [commands[platform]]
+    assert not launches[0][1].get("shell")
 
 
 def test_external_zip_menu_offers_only_reveal_and_copy(project, tmp_path, launches, chrome_page):
