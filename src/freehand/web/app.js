@@ -2320,16 +2320,6 @@ function renderMarkdown(node, text) {
   // Moving a live image into a template's inert document restarts its load, even if its src is unchanged.
   const content = document.adoptNode(template.content);
   const focus = node.contains(document.activeElement) ? document.activeElement : null;
-  const old = [...node.querySelectorAll(".code")];
-  const scrolls = old.map((block) => block.querySelector("pre").scrollLeft);
-  content.querySelectorAll(".code").forEach((block, i) => {
-    const previous = old[i];
-    if (!previous) return;
-    const code = previous.querySelector("code"), next = block.querySelector("code");
-    if (code.innerHTML !== next.innerHTML) code.innerHTML = next.innerHTML;
-    previous.querySelector(".code-bar > span").textContent = block.querySelector(".code-bar > span").textContent;
-    block.replaceWith(previous);
-  });
   const images = new Map();
   const imageKey = (img) => JSON.stringify([img.dataset.path, img.alt ?? img.dataset.alt]);
   for (const img of node.querySelectorAll("img.md-img, code.md-img-error")) {
@@ -2341,6 +2331,23 @@ function renderMarkdown(node, text) {
     // Each occurrence owns a node, including failed loads so each token cannot start another failing request.
     const previous = images.get(imageKey(img))?.shift();
     if (previous) img.replaceWith(previous);
+  });
+  const old = [...node.querySelectorAll(".code")];
+  const scrolls = old.map((block) => block.querySelector("pre").scrollLeft);
+  content.querySelectorAll(".code").forEach((block, i) => {
+    const previous = old[i];
+    if (!previous) return;
+    const preview = block.querySelector(":scope > .md-preview");
+    const oldPreview = previous.querySelector(":scope > .md-preview");
+    if (!!preview !== !!oldPreview) return;  // The language may still be arriving.
+    if (preview) {
+      preview.hidden = oldPreview.hidden;
+      oldPreview.replaceWith(preview);
+    }
+    const code = previous.querySelector("pre > code"), next = block.querySelector("pre > code");
+    if (code.innerHTML !== next.innerHTML) code.innerHTML = next.innerHTML;
+    previous.querySelector(".code-bar > span").textContent = block.querySelector(".code-bar > span").textContent;
+    block.replaceWith(previous);
   });
   const foot = node.querySelector(":scope > .foot"), copyButton = node.querySelector(":scope > .copy-all");
   const changed = node.querySelector(":scope > .note.changed");   // folded in by foldTurn while it still flowed
@@ -7173,18 +7180,30 @@ log.addEventListener("scroll", followScroll);
 initPanelResize();
 conversationTimeline(log, () => { view.stuck = false; syncLatest(); }, loadThrough);
 for (const node of [log, $("drawer-body")]) node.addEventListener("click", (event) => {
-  const button = event.target.closest("[data-copy], [data-wrap]");
+  const button = event.target.closest("[data-copy], [data-wrap], [data-md-view]");
   if (!button) return;
   const block = button.closest(".code");
-  if (button.hasAttribute("data-copy")) copy(block.querySelector("code").textContent, "code copied", button);
-  else {
-    const reading = readingPosition();
+  if (button.hasAttribute("data-copy")) {
+    copy(block.querySelector(":scope > pre > code").textContent, "code copied", button);
+    return;
+  }
+  const reading = readingPosition();
+  if (button.dataset.mdView) {
+    const preview = button.dataset.mdView === "preview";
+    for (const mode of button.parentElement.querySelectorAll("[data-md-view]")) {
+      mode.setAttribute("aria-pressed", String(mode === button));
+    }
+    button.parentElement.querySelector("[data-wrap]").hidden = preview;
+    block.querySelector(":scope > pre").hidden = preview;
+    block.querySelector(":scope > .md-preview").hidden = !preview;
+    if (log.contains(block) && !$("findbar").hidden) findMatches(false);
+  } else {
     const wrapped = block.classList.toggle("wrap");
     button.setAttribute("aria-pressed", String(wrapped));
     button.title = wrapped ? "Unwrap lines" : "Wrap lines";
     button.setAttribute("aria-label", button.title);
-    restoreReading(reading);
   }
+  restoreReading(reading);
 });
 $("more").addEventListener("click", () => {
   if (!view.session || !view.state) return;
@@ -7423,7 +7442,7 @@ function findTextRanges(query, scope) {
       if (node.nodeType === Node.TEXT_NODE) {
         nodes.push(node);
         text += node.data;
-      } else if (node.matches?.(".web-icon, .foot, .acts, .tag, .changed, .code-bar")) {
+      } else if (node.matches?.(".web-icon, .foot, .acts, .tag, .changed, .code-bar, .code > [hidden]")) {
         continue;  // Exclude decorations and controls, not the code or the link text.
       } else if (inline.has(node.tagName)) {
         visit(node);
