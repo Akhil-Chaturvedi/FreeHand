@@ -231,9 +231,11 @@ See also the [interface controls guide](web-ui.md) for previews, code wrapping a
   have the right-click menu. Sidebar previews are read-only, with file tabs and Markdown source/rendered modes.
   Relative paths use that session's working directory, including **No project**; saved conversations work too.
   Paths with spaces can use angle brackets (`[review](<output/review draft.pdf>)`) or URL encoding (`%20`).
-  Files must be in the working directory, the session directory, or a system temporary directory. Missing files
-  show an error. Scripts, executables and unknown file types can be revealed or downloaded, not launched from a
-  reply. Downloads are limited to 100 MB. Native actions run on the machine hosting Freehand, even in a browser.
+  For files outside the working directory, its registered Git worktrees, the session directory and temporary
+  directories, a direct absolute path (such as `~/Downloads/report.zip`) offers only **Show in Finder** /
+  **Show in folder** and **Copy path**. Preview, download and opening in an app stay within those directories.
+  Scripts, executables and unknown file types cannot be launched from a reply. Downloads are limited to 100 MB.
+  Native actions run on the machine hosting Freehand, even in a browser.
 - **The conversation.** Your messages, the model's replies as Markdown, and between them the model's work: what
   it thought, as quieter text (`show_thinking` makes that one line each to open, or hides it), and each run of
   commands as one line ("Ran 6 commands · 1 failed") that opens to the commands and their output as it comes.

@@ -1555,26 +1555,32 @@ async function fileAction(sid, path, action) {
 }
 
 async function fileMenu(anchor, sid, path, extra = []) {
+  let info;
   try {
-    const info = await api(`/api/sessions/${sid}/file-info?path=${encodeURIComponent(path)}`);
-    if (view.session !== sid || !anchor.isConnected) return;
-    popMenu(anchor, [
-      info.name,
-      [isImagePath(info.name) || anchor.matches("img.md-img") ? "Preview image" : "Preview in sidebar", () => {
-        if (anchor.matches("img.md-img")) viewPicture({ target: anchor });
-        else previewFile(sid, path);
-      }],
-      ...(info.can_browse ? [["Open in browser", () => fileAction(sid, path, "browser")]] : []),
-      ...(info.can_edit ? [["Open in editor", () => fileAction(sid, path, "editor")]] : []),
-      ...(info.can_open ? [["Open with default app", () => fileAction(sid, path, "open")]] : []),
-      ...(info.can_preview ? [["Open in Preview", () => fileAction(sid, path, "preview")]] : []),
-      [info.reveal_label, () => fileAction(sid, path, "reveal")],
-      ...extra,
-      "-",
-      ["Download", () => { void downloadFile(sid, path, info.name); }],
-      ["Copy path", () => copy(info.path, "file path copied")],
-    ]);
-  } catch (err) { toast(err.message); }
+    info = await api(`/api/sessions/${sid}/file-info?path=${encodeURIComponent(path)}`);
+  } catch (err) {
+    if (!err.location) return toast(err.message);
+    info = { ...err.location, locationOnly: true };
+  }
+  if (view.session !== sid || !anchor.isConnected) return;
+  const reveal = [info.reveal_label, () => fileAction(sid, path, "reveal")];
+  const copyPath = ["Copy path", () => copy(info.path, "file path copied")];
+  popMenu(anchor, info.locationOnly ? [info.name, reveal, copyPath] : [
+    info.name,
+    [isImagePath(info.name) || anchor.matches("img.md-img") ? "Preview image" : "Preview in sidebar", () => {
+      if (anchor.matches("img.md-img")) viewPicture({ target: anchor });
+      else previewFile(sid, path);
+    }],
+    ...(info.can_browse ? [["Open in browser", () => fileAction(sid, path, "browser")]] : []),
+    ...(info.can_edit ? [["Open in editor", () => fileAction(sid, path, "editor")]] : []),
+    ...(info.can_open ? [["Open with default app", () => fileAction(sid, path, "open")]] : []),
+    ...(info.can_preview ? [["Open in Preview", () => fileAction(sid, path, "preview")]] : []),
+    reveal,
+    ...extra,
+    "-",
+    ["Download", () => { void downloadFile(sid, path, info.name); }],
+    copyPath,
+  ]);
 }
 
 function fileClick(event) {

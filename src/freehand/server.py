@@ -100,7 +100,12 @@ DOWNLOAD_MAX = 100_000_000
 TEXT_PREVIEW_MAX = 2_000_000
 
 
-def linked_file(c: Controller, raw: str) -> Path:
+def file_location(path: Path) -> dict[str, str]:
+    return {"path": str(path), "name": path.name,
+            "reveal_label": "Show in Finder" if sys.platform == "darwin" else "Show in folder"}
+
+
+def linked_file(c: Controller, raw: str, *, reveal: bool = False) -> Path:
     """Use the session's actual cwd (also for No project), never the server's launch directory.
 
     Resolve symlinks before checking the same roots and registered Git worktrees used for reply images.
@@ -127,12 +132,17 @@ def linked_file(c: Controller, raw: str) -> Path:
     workdir = Path(c.agent.cfg.get("workdir") or c.cwd).expanduser().resolve()
     roots = {workdir, c.dir.resolve(), Path(tempfile.gettempdir()).resolve(), Path("/tmp").resolve()}
     try:
-        path = Path(raw).expanduser()
-        path = (path if path.is_absolute() else workdir / path).resolve()
+        requested = Path(raw).expanduser()
+        path = (workdir / requested).resolve()
         if (not any(path == r or r in path.parents for r in roots)
                 and not workbench.in_related_worktree(workdir, path)):
-            raise ApiError(404, "This file is outside the session's working directory, its Git worktrees, "
-                           "and the session or temporary directories.")
+            # Only reveal an explicitly named local file, never the destination of a symlink or a relative escape.
+            # The menu can echo the supplied path without telling the page whether the file exists.
+            direct = requested == path and (Path(raw).is_absolute() or raw.startswith(("~/", "~\\")))
+            if not reveal or not direct:
+                raise ApiError(404, "This file is outside the session's working directory, its Git worktrees, "
+                               "and the session or temporary directories.",
+                               location=file_location(requested) if direct else None)
         if not path.is_file():
             raise ApiError(404, "This file no longer exists, or is not a regular file.")
         return path
@@ -143,11 +153,10 @@ def linked_file(c: Controller, raw: str) -> Path:
 def linked_file_info(path: Path) -> dict[str, Any]:
     # The executable bit is not meaningful on Windows; the extension allowlist still applies there.
     can_open = path.suffix.lower() in OPEN_FILES and (os.name == "nt" or not os.access(path, os.X_OK))
-    return {"path": str(path), "name": path.name, "can_open": can_open,
+    return {**file_location(path), "can_open": can_open,
             "can_browse": path.suffix.lower() in HTML_FILES,
             "can_edit": path.suffix.lower() in EDITOR_FILES or path.name in ("Makefile", "Dockerfile"),
-            "can_preview": can_open and sys.platform == "darwin" and path.suffix.lower() in PREVIEW_FILES,
-            "reveal_label": "Show in Finder" if sys.platform == "darwin" else "Show in folder"}
+            "can_preview": can_open and sys.platform == "darwin" and path.suffix.lower() in PREVIEW_FILES}
 
 
 def file_preview(path: Path) -> dict[str, Any]:
@@ -1334,8 +1343,8 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 4 and parts[:2] == ["api", "sessions"]:
             c, action = hub.controller(parts[2]), parts[3]
             if action == "file-action":
-                path = linked_file(c, data.get("path", ""))
                 action = str(data.get("action", ""))
+                path = linked_file(c, data.get("path", ""), reveal=action == "reveal")
                 url = hub.html_previews.url(path) if action == "browser" and path.suffix.lower() in HTML_FILES else ""
                 linked_file_action(path, action, browser_url=url, editor=str(data.get("editor", "code")))
                 return {"ok": True}
